@@ -1,0 +1,138 @@
+"""
+tunnel.py
+Simple tunnel animation using pygame + numpy.
+
+Controls:
+ - ESC or close window: exit
+ - R: toggle rotation
+ - Up/Down arrows: increase / decrease speed
+"""
+
+import sys
+import math
+import numpy as np
+import pygame
+from pygame.locals import QUIT, KEYDOWN, K_ESCAPE, K_r, K_UP, K_DOWN
+
+# ---- Configurable parameters ----
+WIDTH, HEIGHT = 900, 900
+NUM_RINGS = 24          # rings along depth
+POINTS_PER_RING = 100   # points per ring (radial resolution)
+SPEED = 0.12            # movement speed (increase to go faster)
+FOCAL = 250.0           # focal length for perspective
+MAX_DEPTH = 20.0        # farthest z
+BASE_RADIUS = 0.35      # inner radius
+OUTER_RADIUS = 7.0      # radius at far depth
+ROTATION_RATE = 0.03    # radians per frame when rotating
+BG_COLOR = (6, 6, 10)   # dark background
+# ---------------------------------
+
+# initialize pygame
+pygame.init()
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Tunnel Animation")
+clock = pygame.time.Clock()
+
+# Build point cloud in cylindrical coordinates
+thetas = np.linspace(0, 2 * math.pi, POINTS_PER_RING, endpoint=False)
+radii = np.linspace(BASE_RADIUS, OUTER_RADIUS, NUM_RINGS)
+zs = np.linspace(1.0, MAX_DEPTH, NUM_RINGS)
+
+T, R, Z = np.meshgrid(thetas, radii, zs, indexing='xy')
+X = (R * np.cos(T)).ravel().astype(np.float32)
+Y = (R * np.sin(T)).ravel().astype(np.float32)
+Z = Z.ravel().astype(np.float32)
+
+# center of screen
+cx, cy = WIDTH // 2, HEIGHT // 2
+
+# state
+speed = SPEED
+rotate = True
+angle = 0.0
+
+def project(x, y, z, focal=FOCAL):
+    """Project 3D (x,y,z) to 2D screen coords with perspective."""
+    # map z to stronger scale (so perspective feels deeper)
+    factor = focal / (focal + z * 20.0)
+    return x * factor, y * factor, factor
+
+def depth_to_color(z):
+    """Return an (r,g,b) tuple depending on z (closer -> brighter/bluer)."""
+    # Normalize so z=1 -> near, z=MAX_DEPTH -> far
+    nz = 1.0 - (z - 1.0) / (MAX_DEPTH - 1.0)
+    # base colors: bluish gradient, clamp 0..1
+    r = np.clip(0.2 + 0.8 * nz, 0.0, 1.0)
+    g = np.clip(0.3 + 0.7 * nz, 0.0, 1.0)
+    b = np.clip(0.6 + 0.4 * nz, 0.0, 1.0)
+    # convert to 0-255 ints
+    return (int(r * 255), int(g * 255), int(b * 255))
+
+def draw_points(surface, px, py, sizes, zvals):
+    """Draw points as filled circles; closer points drawn last (to overlap)."""
+    # create an index order by depth (far to near)
+    order = np.argsort(zvals)  # ascending z -> far to near
+    for i in order:
+        x = int(px[i] + cx)
+        y = int(py[i] + cy)
+        if x < -50 or x > WIDTH + 50 or y < -50 or y > HEIGHT + 50:
+            continue  # skip off-screen points
+        size = max(1, int(sizes[i]))
+        color = depth_to_color(zvals[i])
+        # draw slightly blurred circle as filled ellipse
+        pygame.draw.circle(surface, color, (x, y), size)
+
+# initial projection
+px, py, scale = project(X, Y, Z)
+sizes = np.clip(2.5 + 30 * scale, 0.5, 36.0)
+
+running = True
+frame = 0
+while running:
+    dt = clock.tick(60) / 1000.0  # seconds since last frame (not used directly)
+    for event in pygame.event.get():
+        if event.type == QUIT:
+            running = False
+        elif event.type == KEYDOWN:
+            if event.key == K_ESCAPE:
+                running = False
+            elif event.key == K_r:
+                rotate = not rotate
+            elif event.key == K_UP:
+                speed = min(1.5, speed + 0.02)
+            elif event.key == K_DOWN:
+                speed = max(0.01, speed - 0.02)
+
+    # move points forward by decreasing Z
+    Z = Z - speed
+    # wrap-around for points that passed the viewer
+    mask = Z <= 0.01
+    if mask.any():
+        Z[mask] = MAX_DEPTH + Z[mask]
+
+    # optional rotation for dynamic effect
+    if rotate:
+        angle += ROTATION_RATE
+    cos_a = math.cos(angle)
+    sin_a = math.sin(angle)
+    xr = X * cos_a - Y * sin_a
+    yr = X * sin_a + Y * cos_a
+
+    # project with perspective
+    px, py, factor = project(xr, yr, Z)
+    sizes = np.clip(2.5 + 30 * factor, 0.5, 36.0)
+
+    # draw
+    screen.fill(BG_COLOR)
+    draw_points(screen, px, py, sizes, Z)
+    # optional overlay: speed and controls
+    font = pygame.font.SysFont("Arial", 14)
+    info = f"Speed: {speed:.2f}  |  Rotation: {'On' if rotate else 'Off'}  |  R toggles rotation  |  Up/Down change speed"
+    surf = font.render(info, True, (200, 200, 200))
+    screen.blit(surf, (12, HEIGHT - 26))
+
+    pygame.display.flip()
+    frame += 1
+
+pygame.quit()
+sys.exit()
